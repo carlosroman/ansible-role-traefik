@@ -37,10 +37,14 @@ Override distro without a make target: `MOLECULE_DISTRO=debian12 uv run molecule
 - **Converge playbook**: `molecule/default/converge.yml` — references the role by its Galaxy name
 - **Role resolution**: molecule resolves the role by its Galaxy name, and a
   stale installed copy under `~/.ansible/roles/` silently shadows the working
-  tree (you would test HEAD, not your edits). Export an `ANSIBLE_ROLES_PATH`
-  holding a `carlosroman.traefik` symlink to this repo before running molecule
-  by hand, e.g.
-  `mkdir -p /tmp/roles/carlosroman && ln -sfn "$PWD" /tmp/roles/carlosroman/traefik && ANSIBLE_ROLES_PATH=/tmp/roles make test`.
+  tree (you would test HEAD, not your edits). Point `ANSIBLE_ROLES_PATH` at a
+  directory holding a **flat `carlosroman.traefik` symlink** to this repo
+  before running molecule by hand, e.g.
+  `mkdir -p /tmp/roles && ln -sfn "$PWD" /tmp/roles/carlosroman.traefik && ANSIBLE_ROLES_PATH=/tmp/roles make test`.
+  Proven 2026-12-14: the nested `carlosroman/traefik` layout is *not* found
+  (`The role 'carlosroman.traefik' was not found`), and exporting
+  `ANSIBLE_ROLES_PATH` replaces the default search that includes
+  `~/.ansible/roles` — that replacement is what makes the override effective.
   Re-syncing the tree over the installed copy works too:
   `rsync -a --exclude .venv --exclude .env --exclude .git --exclude .molecule ./ ~/.ansible/roles/carlosroman.traefik/`.
   CI checkouts are unaffected.
