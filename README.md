@@ -10,7 +10,31 @@ service user, the static configuration file, and a systemd unit.
 
 ## Requirements
 
-None. The target must be able to reach `github.com` to download the release
+The role installs Traefik and nothing else. It checks for the generic tools it
+depends on and fails with the package to install instead of installing them
+itself:
+
+| Requirement | Needed for | Debian/Ubuntu | RedHat/Fedora |
+|-------------|------------|---------------|---------------|
+| `tar` | unpacking the release archive | `apt install tar` | `dnf install tar` |
+| `gzip` | unpacking the release archive | `apt install gzip` | `dnf install gzip` |
+| TLS trust store (`ca-certificates`) | downloading the release over HTTPS | `apt install ca-certificates` | `dnf install ca-certificates` |
+| `bash` | the pre-activation startup probe | `apt install bash` | `dnf install bash` |
+| `timeout` | bounding the startup probe | `apt install coreutils` | `dnf install coreutils` |
+
+The supported distributions ship all of these in their standard images, so a
+normal host needs nothing extra: on minimal RHEL-family images `timeout` already
+comes from `coreutils-single`, and asking dnf for `coreutils` there fails because
+the two conflict. That clash is exactly why the role does not install any of these
+packages. The checks run only when the role is about to download a release: an
+already converged host, and `traefik_state=absent`, require none of them.
+
+Earlier versions of this role installed `ca-certificates`, `gzip` and `tar`
+themselves via `tasks/setup-Debian.yml` and `tasks/setup-RedHat.yml`. Both files
+are gone; if your targets lack any of the tools above, add one
+`ansible.builtin.package` task before the role.
+
+The target must be able to reach `github.com` to download the release
 archive and checksums. The latest-release lookup queries `api.github.com`
 from the Ansible controller, not from the target, so targets need no
 outbound access to `api.github.com`. Unauthenticated API requests are

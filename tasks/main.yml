@@ -49,12 +49,14 @@
   ansible.builtin.import_tasks: absent.yml
   when: traefik_state == 'absent'
 
+# No setup-{{ ansible_facts.os_family }}.yml here: with the generic tools the
+# role once installed (ca-certificates, gzip, tar) gone, nothing about the
+# install is OS-specific any more, so the shared task files are included
+# directly. Re-add a per-family setup file only for genuinely OS-specific
+# work; the dependencies the role relies on are checked in check-deps.yml.
 - name: Install and configure Traefik
   when: traefik_state != 'absent'
   block:
-    - name: Run setup tasks
-      ansible.builtin.include_tasks: setup-{{ ansible_facts.os_family }}.yml
-
     - name: Include Traefik installation tasks
       ansible.builtin.import_tasks: install.yml
 

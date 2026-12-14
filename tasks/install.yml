@@ -104,6 +104,16 @@
               or traefik_installed_version | regex_replace('^v', '')
               != traefik_release_tag | regex_replace('^v', '') }}
 
+# Fetching and unpacking the release, and the startup probe that validates
+# the new binary, rely on generic tools the role must not install (AGENTS.md,
+# Out-of-scope dependencies). Ask for them here, once per needed install, so
+# an operator without tar or a TLS trust store reads a package name rather
+# than a get_url or unarchive stack trace -- and so a converged host, which
+# downloads nothing, pays for nothing.
+- name: Check the tools the release download needs
+  ansible.builtin.include_tasks: check-deps.yml
+  when: traefik_install_needed | bool
+
 # Everything below is the download-and-install block, skipped wholesale
 # when the host already runs the wanted version: converged installs hit no
 # network for the binary and report no change. Checksum verification of

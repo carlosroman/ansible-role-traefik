@@ -17,6 +17,20 @@
       changed_when: false
       when: ansible_facts['os_family'] == 'Debian'
 
+    # Test-only provisioning (AGENTS.md, Out-of-scope dependencies): the role
+    # checks for the generic tools it relies on and names them in its failure
+    # message, but never installs them. coreutils is deliberately absent:
+    # RHEL-family images already provide timeout through coreutils-single, and
+    # asking for coreutils conflicts with it.
+    - name: Install the tools the role expects to find
+      ansible.builtin.package:
+        name:
+          - bash
+          - ca-certificates
+          - gzip
+          - tar
+        state: present
+
     - name: Create the Traefik configuration directory
       # Just so the environment file has a home before the role runs; the
       # role owns this directory's final ownership (root:traefik) and must

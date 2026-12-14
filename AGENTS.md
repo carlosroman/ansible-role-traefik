@@ -71,9 +71,10 @@ Config in `.yamllint`: extends default, line-length max 120 (warning level). Ign
 - Standard Ansible role structure; add tasks to `tasks/main.yml`, defaults to `defaults/main.yml`
 - **No invisible knobs**: every variable the role reads must appear in `defaults/main.yml`. Tunables get a working default; genuinely required variables get an empty placeholder (e.g. `traefik_version: ""`) whose comment names the accepted values, and `tasks/main.yml` validates them with an `ansible.builtin.assert` so an unset or invalid value fails fast with an actionable message. `vars/main.yml` is only for internal constants the operator must never override
 - `tasks/main.yml` is the orchestrator. Include `setup-{{ ansible_facts.os_family }}.yml` only when there is genuinely OS-specific work; otherwise include the role's shared task file directly
-- `tasks/setup-Debian.yml` and `tasks/setup-RedHat.yml` are real, not placeholders: each installs the prerequisites the release download and unpack need (`ca-certificates`, `gzip`, `tar`) with the family's package module. If the role ever needs no OS-specific setup, delete both and include the shared task file directly (test-only dependencies then belong in the molecule converge pre-task)
+- This role has **no OS-specific setup**: `tasks/setup-Debian.yml` and `tasks/setup-RedHat.yml` were deleted together with the generic-tool installs they performed, so `tasks/main.yml` includes `install.yml` and `configure.yml` directly. Re-add a per-family file only if genuinely OS-specific work appears
 - **Keep the role in scope**: do not install generic tools it only depends on (e.g. `unzip`, `curl`, `gnupg`). Assert each is present and fail with an actionable message; install it in the molecule converge pre-task for tests (see [Out-of-scope dependencies](#out-of-scope-dependencies))
-- `molecule/default/converge.yml` pins `traefik_version: v3.7.18` with the dashboard enabled; its pre-task updates the apt cache on Debian and its post-tasks assert the unit file, `/etc/traefik/traefik.yml`, an executable `/usr/local/bin/traefik` reporting 3.7.18, an enabled and active service, ports 80 and 8080, and that a default run leaves no ACME storage, dynamic-config directory or `EnvironmentFile` line behind
+- `tasks/check-deps.yml` is that assertion gate. `tasks/install.yml` includes it, gated on `traefik_install_needed`, and it asserts `tar`, `gzip`, `bash` and `timeout` are in PATH plus one TLS trust store file exists (`/etc/ssl/certs/ca-certificates.crt` or `/etc/pki/tls/certs/ca-bundle.crt`). Probing commands and files, not package names, is what keeps the gate OS-agnostic; the gate also keeps a converged host and `traefik_state=absent` from running probes they do not need
+- `molecule/default/converge.yml` pins `traefik_version: v3.7.18` with the dashboard enabled; its pre-tasks update the apt cache on Debian and install the tools the role now only checks (`bash`, `ca-certificates`, `gzip`, `tar`), and its post-tasks assert the unit file, `/etc/traefik/traefik.yml`, an executable `/usr/local/bin/traefik` reporting 3.7.18, an enabled and active service, ports 80 and 8080, and that a default run leaves no ACME storage, dynamic-config directory or `EnvironmentFile` line behind
 
 ## Out-of-scope dependencies
 
@@ -88,6 +89,17 @@ the operator has already made. Follow three rules instead:
   (`molecule/default/converge.yml`), where test-only requirements already live.
 - **README documents it.** List the requirement under *Requirements* so operators provision
   it themselves.
+
+Applied here: `tasks/check-deps.yml` asserts `tar`, `gzip`, `bash`, `timeout` and a TLS
+trust store before any download, every `molecule/default/converge*.yml` that installs
+Traefik provisions `bash`, `ca-certificates`, `gzip` and `tar` in its pre-tasks, and the
+README *Requirements* table names the package for each family. Never name `coreutils` in
+one of those pre-tasks: RHEL-family images ship `coreutils-single`, which conflicts with it
+and already provides `timeout` (proven on `rockylinux9`, 2026-12-14 — a depsolve error that
+is precisely the clash this rule avoids). `converge-absent.yml` needs none of them:
+`traefik_state=absent` deletes files and never touches the network. The
+`install_python_debian` exception recorded in sibling roles does not apply to this role —
+it adds no APT or YUM repository.
 
 Example — a role that unpacks a `.zip` archive needs `unzip` (prefix the registered variable
 with the role's `<role_name>_`):

@@ -9,6 +9,28 @@
 - name: Converge (newer pin after the upgrade)
   hosts: all
 
+  pre_tasks:
+    - name: Update apt cache
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 600
+      changed_when: false
+      when: ansible_facts['os_family'] == 'Debian'
+
+    # Test-only provisioning (AGENTS.md, Out-of-scope dependencies): the role
+    # checks for the generic tools it relies on and names them in its failure
+    # message, but never installs them. coreutils is deliberately absent:
+    # RHEL-family images already provide timeout through coreutils-single, and
+    # asking for coreutils conflicts with it.
+    - name: Install the tools the role expects to find
+      ansible.builtin.package:
+        name:
+          - bash
+          - ca-certificates
+          - gzip
+          - tar
+        state: present
+
   roles:
     - role: carlosroman.traefik
       vars:

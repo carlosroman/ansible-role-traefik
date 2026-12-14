@@ -1,0 +1,69 @@
+#SPDX-License-Identifier: MIT-0
+---
+# Out-of-scope dependencies (see AGENTS.md): installing Traefik means
+# downloading and unpacking the release archive, so the target needs tar,
+# gzip, a TLS trust store, and bash plus coreutils' timeout for the
+# pre-activation startup probe in configure.yml. The role still must not
+# install those generic tools: doing so changes the host beyond its remit and
+# can clash with what the operator already provisioned. So check, name the
+# exact package to install, and let the operator (README, Requirements) and
+# the molecule converge pre-tasks provide them.
+#
+# install.yml includes this file only when a download is actually needed, so
+# an already converged host and traefik_state=absent never run these probes.
+# A download is always followed by the startup probe (see its when clause in
+# configure.yml), which is why the probe's tools are checked here too.
+- name: Look for the commands the release download needs
+  ansible.builtin.command:
+    argv:
+      - which
+      - "{{ item }}"
+  loop:
+    - tar
+    - gzip
+    - bash
+    - timeout
+  check_mode: false
+  changed_when: false
+  failed_when: false
+  register: traefik_tool_checks
+
+- name: Assert the commands the release download needs are available
+  ansible.builtin.assert:
+    that:
+      - item.rc == 0
+    fail_msg: >-
+      This role requires the '{{ item.item }}' command on the managed host
+      (to unpack the Traefik release archive and run the startup probe), but
+      it was not found in PATH. Install it first
+      (Debian/Ubuntu: apt install {{ item.item }}; RedHat/Fedora:
+      dnf install {{ item.item }}).
+    quiet: true
+  loop: "{{ traefik_tool_checks.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+# get_url validates the HTTPS download through the target's TLS trust store,
+# and without one it fails with a certificate error instead of an actionable
+# message. Probe the file each family ships rather than a package name: the
+# package is ca-certificates everywhere, but the file it owns differs.
+- name: Look for a TLS trust store
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /etc/ssl/certs/ca-certificates.crt
+    - /etc/pki/tls/certs/ca-bundle.crt
+  check_mode: false
+  changed_when: false
+  register: traefik_trust_store_checks
+
+- name: Assert a TLS trust store is available
+  ansible.builtin.assert:
+    that:
+      - traefik_trust_store_checks.results | selectattr('stat.exists') | list | count > 0
+    fail_msg: >-
+      This role downloads the Traefik release over HTTPS, which needs a TLS trust store on the
+      managed host, but neither /etc/ssl/certs/ca-certificates.crt nor /etc/pki/tls/certs/ca-bundle.crt
+      exists. Install ca-certificates first (Debian/Ubuntu: apt install ca-certificates;
+      RedHat/Fedora: dnf install ca-certificates).
+    quiet: true
