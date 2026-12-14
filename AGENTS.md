@@ -24,6 +24,7 @@ All driven by `make`:
 | `make test/present` | Install-once semantics on one instance: pin v3.7.17, then converge with `traefik_version: present` while a newer release exists and prove no upgrade and no release lookup (`converge-present.yml`) |
 | `make test/upgrade` | Pin-flip path on one instance: v3.7.17 converge, then v3.7.19, then back to v3.7.17 to cover downgrades too (`converge-upgrade-old.yml` + `converge-upgrade-new.yml`) |
 | `make test/absent` | apt-remove semantics on one instance: install, absent, absent (changed=0), reinstall (`converge-absent.yml`) |
+| `make test/deps` | In-scope guarantee: hide `tar` and prove the gate fails naming `apt install tar` / `dnf install tar` without installing it, then install Traefik and prove the package database is byte-identical (`converge-deps.yml`) |
 | `make test/ubuntu-2404` | Test against a specific distro |
 | `make test/all` | Test against all 9 distros sequentially |
 
@@ -54,7 +55,7 @@ Override distro without a make target: `MOLECULE_DISTRO=debian12 uv run molecule
 
 ## CI workflow (`.github/workflows/ci.yml`)
 
-Seven jobs run on push/PR:
+Eight jobs run on push/PR:
 1. **Lint** — `make lint`
 2. **Test** — `make test` across matrix: `ubuntu2604`, `ubuntu2404`, `ubuntu2204`, `debian13`, `debian12`, `fedora44`, `rockylinux10`, `rockylinux9`, `amazonlinux2023`
 3. **Test (latest release)** — `make test/latest` on `ubuntu2404`
@@ -62,6 +63,7 @@ Seven jobs run on push/PR:
 5. **Test (present never upgrades)** — `make test/present` on `ubuntu2404`
 6. **Test (pin flip both directions)** — `make test/upgrade` on `ubuntu2404`
 7. **Test (apt-remove semantics)** — `make test/absent` on `ubuntu2404`
+8. **Test (checks tools, installs none)** — `make test/deps` on `ubuntu2404`
 
 ## Dependencies
 
@@ -100,8 +102,12 @@ the operator has already made. Follow three rules instead:
 Applied here: `tasks/check-deps.yml` asserts `tar`, `gzip`, `bash`, `timeout` and a TLS
 trust store before any download, every `molecule/default/converge*.yml` that installs
 Traefik provisions `bash`, `ca-certificates`, `gzip` and `tar` in its pre-tasks, and the
-README *Requirements* table names the package for each family. Never name `coreutils` in
-one of those pre-tasks: RHEL-family images ship `coreutils-single`, which conflicts with it
+README *Requirements* table names the package for each family. `make test/deps`
+(`molecule/default/converge-deps.yml`) enforces all of it: hiding `tar` must fail the
+run from `check-deps.yml` naming `apt install tar` and `dnf install tar` while `tar`
+stays missing, and installing Traefik must leave the package list byte-identical.
+Never name `coreutils` in one of those pre-tasks: RHEL-family images ship
+`coreutils-single`, which conflicts with it
 and already provides `timeout` (proven on `rockylinux9`, 2026-12-14 — a depsolve error that
 is precisely the clash this rule avoids). `converge-absent.yml` needs none of them:
 `traefik_version=absent` deletes files and never touches the network. The

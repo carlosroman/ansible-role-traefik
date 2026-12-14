@@ -1,0 +1,164 @@
+#SPDX-License-Identifier: MIT-0
+---
+# Converge playbook variant proving the role stays in scope (AGENTS.md,
+# Out-of-scope dependencies): installing Traefik must add no package, and a
+# missing generic tool must make the role fail naming that package instead of
+# installing it. Run with:
+# make test/deps
+#
+# The order of the plays matters and neither is idempotent: play one needs a
+# host with no Traefik installed so its package comparison means something, and
+# play two deletes the binary again to force the download path that the
+# dependency gate protects. Like make test/upgrade and make test/present this
+# runs through 'molecule converge' after a destroy, and neither play has
+# pre_tasks installing tools -- provisioning them is exactly what is under test.
+- name: Install Traefik without changing a single package
+  hosts: all
+
+  tasks:
+    # Without this the snapshots would be equal simply because nothing was
+    # installed, and the play would prove nothing.
+    - name: Check for an installed Traefik binary
+      ansible.builtin.stat:
+        path: /usr/local/bin/traefik
+      register: deps_fresh_binary
+
+    - name: Assert the host is a fresh install target
+      ansible.builtin.assert:
+        that:
+          - not deps_fresh_binary.stat.exists
+        fail_msg: >-
+          Traefik is already installed, so the package comparison below would
+          prove nothing; use 'make test/deps', which destroys the instance first
+
+    - name: Snapshot the package database before
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -euo pipefail
+          if command -v dpkg-query >/dev/null 2>&1; then
+            dpkg-query -W -f='${Package} ${Version}\n'
+          else
+            rpm -qa --qf '%{NAME} %{VERSION}-%{RELEASE}\n'
+          fi | sort
+      changed_when: false
+      register: deps_packages_before
+
+    - name: Include the role
+      ansible.builtin.include_role:
+        name: carlosroman.traefik
+      vars:
+        traefik_version: v3.7.18
+
+    - name: Snapshot the package database after
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -euo pipefail
+          if command -v dpkg-query >/dev/null 2>&1; then
+            dpkg-query -W -f='${Package} ${Version}\n'
+          else
+            rpm -qa --qf '%{NAME} %{VERSION}-%{RELEASE}\n'
+          fi | sort
+      changed_when: false
+      register: deps_packages_after
+
+    - name: Assert Traefik itself installed
+      ansible.builtin.stat:
+        path: /usr/local/bin/traefik
+      register: deps_binary_after
+
+    # The in-scope guarantee: the role downloaded and unpacked a Traefik release
+    # -- the next task proves the binary is there -- without touching dpkg or
+    # rpm. Any generic-tool install creeping back into tasks/ fails here, naming
+    # the packages it added.
+    - name: Assert installing Traefik added no packages
+      ansible.builtin.assert:
+        that:
+          - deps_binary_after.stat.exists
+          - deps_binary_after.stat.mode == "0755"
+          - deps_packages_before.stdout_lines == deps_packages_after.stdout_lines
+        fail_msg: >-
+          installing Traefik changed the package database:
+          {{ (deps_packages_before.stdout_lines
+              | difference(deps_packages_after.stdout_lines)
+              + deps_packages_after.stdout_lines | difference(deps_packages_before.stdout_lines)) }}
+
+- name: Refuse to install when a tool the release download needs is missing
+  hosts: all
+
+  tasks:
+    - name: Take the binary away to force the download path
+      ansible.builtin.file:
+        path: /usr/local/bin/traefik
+        state: absent
+
+    - name: Find the tar the role would need
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: command -v tar
+      changed_when: false
+      register: deps_tar_path
+
+    - name: Assert tar exists before hiding it
+      ansible.builtin.assert:
+        that:
+          - deps_tar_path.stdout | trim | length > 0
+        fail_msg: tar is already missing, so hiding it proves nothing
+
+    - name: Hide tar
+      ansible.builtin.command:
+        cmd: mv {{ deps_tar_path.stdout | trim }} {{ deps_tar_path.stdout | trim }}.hidden
+      changed_when: true
+
+    - name: Attempt the install with tar missing
+      block:
+        - name: Include the role
+          ansible.builtin.include_role:
+            name: carlosroman.traefik
+          vars:
+            traefik_version: v3.7.18
+
+        - name: Fail because the role installed Traefik without tar
+          ansible.builtin.assert:
+            that: false
+            fail_msg: the role installed Traefik on a host with no tar
+
+      rescue:
+        - name: Check whether the role installed tar itself
+          ansible.builtin.stat:
+            path: "{{ deps_tar_path.stdout | trim }}"
+          register: deps_tar_after_gate
+
+        # The gate is a looped assert, so the per-item fail_msg lands in
+        # results[]; .msg alone is just 'One or more items failed'.
+        - name: Collect the rejection message
+          ansible.builtin.set_fact:
+            deps_rejection_msg: >-
+              {{ ([ansible_failed_result.msg | default('')]
+                  + (ansible_failed_result.results | default([])
+                     | map(attribute='msg'))) | join(' | ') }}
+
+        - name: Report the rejection
+          ansible.builtin.debug:
+            msg:
+              - "task: {{ ansible_failed_task.name }}"
+              - "msg: {{ deps_rejection_msg }}"
+
+        - name: Assert the gate named tar, its package, and installed nothing
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert the commands the release download needs are available'
+              - "'tar' in deps_rejection_msg"
+              - "'apt install tar' in deps_rejection_msg"
+              - "'dnf install tar' in deps_rejection_msg"
+              - not deps_tar_after_gate.stat.exists
+            fail_msg: >-
+              the role rejected for the wrong reason, or installed the tool
+              itself: {{ deps_rejection_msg }}
+
+      always:
+        - name: Restore tar
+          ansible.builtin.command:
+            cmd: mv {{ deps_tar_path.stdout | trim }}.hidden {{ deps_tar_path.stdout | trim }}
+          changed_when: true

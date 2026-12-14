@@ -57,6 +57,14 @@ test/absent :
 	  MOLECULE_PLAYBOOK=converge-absent.yml uv run molecule converge && \
 	  uv run molecule converge)
 
+# In-scope guarantee (molecule/default/converge-deps.yml): hide tar and prove
+# the role fails naming the package instead of installing it, then install
+# Traefik and prove the package database is untouched.
+.PHONY : test/deps
+test/deps :
+	@(uv run molecule destroy || true ; \
+	  MOLECULE_PLAYBOOK=converge-deps.yml uv run molecule converge)
+
 .PHONY : test/acme/ubuntu-2604
 test/acme/ubuntu-2604 :
 	@(MOLECULE_DISTRO=ubuntu2604 MOLECULE_PLAYBOOK=converge-acme.yml ${MOLECULE_TEST})
