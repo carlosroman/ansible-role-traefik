@@ -2,9 +2,11 @@
 
 ## What this is
 
-An Ansible role. Standard role layout: `tasks/`, `handlers/`, `defaults/`, `vars/`, `templates/`, `files/`, `meta/`.
+An Ansible role that installs [Traefik](https://github.com/traefik/traefik/).
 
-The role's Galaxy namespace and name are defined in `meta/main.yml`. The fully-qualified role name (e.g., `<namespace>.<role_name>`) is what you reference in playbooks and `molecule/default/converge.yml`.
+Standard role layout: `tasks/`, `handlers/`, `defaults/`, `vars/`, `templates/`, `files/`, `meta/`.
+
+The role's Galaxy namespace and name are defined in `meta/main.yml`: `carlosroman.traefik`. That fully-qualified name is what every `molecule/default/converge*.yml` playbook references under `roles:`.
 
 ## Dev commands
 
@@ -12,19 +14,21 @@ All driven by `make`:
 
 | Command | What it does |
 |---|---|
-| `make lint` | Runs `yamllint .` |
-| `make test` | Runs `molecule test` (single distro, defaults to `ubuntu2404`) |
+| `make setup` | Runs `uv sync` to create `.venv` from `uv.lock` |
+| `make lint` | Runs `uv run yamllint .` |
+| `make test` | Runs `uv run molecule test` (single distro, defaults to `ubuntu2404`) |
+| `make test/latest` | Installs the newest published release instead of a pin (`converge-latest.yml`) |
 | `make test/acme` | Tests the ACME resolver opt-in (`converge-acme.yml`) |
 | `make test/acme/ubuntu-2604` | That opt-in scenario against Ubuntu 26.04 |
 | `make test/state` | Tests `traefik_state` semantics: the reject cases and `latest` to idempotence (`converge-state.yml`) |
 | `make test/upgrade` | Pin-flip path on one instance: v3.7.17 converge, then v3.7.19, then back to v3.7.17 to cover downgrades too (`converge-upgrade-old.yml` + `converge-upgrade-new.yml`) |
 | `make test/absent` | apt-remove semantics on one instance: install, absent, absent (changed=0), reinstall (`converge-absent.yml`) |
 | `make test/ubuntu-2404` | Test against a specific distro |
-| `make test/all` | Test against all 7 distros sequentially |
+| `make test/all` | Test against all 9 distros sequentially |
 
-Available distro targets: `ubuntu-2604`, `ubuntu-2404`, `ubuntu-2204`, `debian-12`, `rocky-9`, `amazonlinux-2023`.
+Available distro targets: `ubuntu-2604`, `ubuntu-2404`, `ubuntu-2204`, `debian-13`, `debian-12`, `fedora-44`, `rocky-10`, `rocky-9`, `amazonlinux-2023`.
 
-Override distro without a make target: `MOLECULE_DISTRO=debian12 molecule test`.
+Override distro without a make target: `MOLECULE_DISTRO=debian12 uv run molecule test`.
 
 ## Molecule setup
 
@@ -37,18 +41,25 @@ Override distro without a make target: `MOLECULE_DISTRO=debian12 molecule test`.
   holding a `carlosroman.traefik` symlink to this repo before running molecule
   by hand, e.g.
   `mkdir -p /tmp/roles/carlosroman && ln -sfn "$PWD" /tmp/roles/carlosroman/traefik && ANSIBLE_ROLES_PATH=/tmp/roles make test`.
+  Re-syncing the tree over the installed copy works too:
+  `rsync -a --exclude .venv --exclude .env --exclude .git --exclude .molecule ./ ~/.ansible/roles/carlosroman.traefik/`.
   CI checkouts are unaffected.
 - Requires Docker running locally. The devcontainer includes docker-in-docker.
+- Fedora 45+ targets ship Python 3.15, which ansible-core 2.21 cannot run modules on (only 2.22+ supports it, and 2.22 drops Python 3.12). `molecule/default/prepare.yml` bootstraps `python3.14` on those targets and `MOLECULE_PYTHON_INTERPRETER` points the play at it — `molecule/default/group_vars/targets.yml` reads that variable and falls back to `auto` discovery, so other distros are unaffected. The CI test job sets it for `fedora45`; the Makefile and the CI matrix stay on `fedora-44` for the Python 3.12 toolchain.
 
 ## CI workflow (`.github/workflows/ci.yml`)
 
-Two jobs run on push/PR:
+Six jobs run on push/PR:
 1. **Lint** — `make lint`
-2. **Test** — `make test` across matrix: `debian12`, `ubuntu2204`, `ubuntu2404`, `ubuntu2604`, `rockylinux9`
+2. **Test** — `make test` across matrix: `ubuntu2604`, `ubuntu2404`, `ubuntu2204`, `debian13`, `debian12`, `fedora44`, `rockylinux10`, `rockylinux9`, `amazonlinux2023`
+3. **Test (latest release)** — `make test/latest` on `ubuntu2404`
+4. **Test (traefik_state semantics)** — `make test/state` on `ubuntu2404`
+5. **Test (pin flip both directions)** — `make test/upgrade` on `ubuntu2404`
+6. **Test (apt-remove semantics)** — `make test/absent` on `ubuntu2404`
 
 ## Dependencies
 
-Pinned in `requirements.txt`. Install with `pip install -r requirements.txt` (devcontainer does this automatically on create). Key versions: ansible-core 2.19.0, molecule 25.6.0, yamllint 1.37.1.
+Managed by [uv](https://docs.astral.sh/uv/): declared in `pyproject.toml`, pinned in `uv.lock`, installed into `.venv` by `make setup` (devcontainer does this automatically on create). Run everything through `uv run <tool>` or a `make` target. Never hand-edit `uv.lock` — change `pyproject.toml` (or run `uv add`/`uv lock`) and commit both files together; the lock also embeds the project name, so renaming the project requires a `uv lock` regeneration. Key locked versions: ansible-core 2.21, molecule 26.10, molecule-plugins 26.10, ansible-lint 26.10, yamllint 1.38. Python is pinned to 3.12 (`.python-version`); ansible-core is capped at `<2.22` because 2.22 drops Python 3.12 support.
 
 ## YAML linting
 
@@ -58,9 +69,51 @@ Config in `.yamllint`: extends default, line-length max 120 (warning level). Ign
 
 - All YAML files start with `#SPDX-License-Identifier: MIT-0` header
 - Standard Ansible role structure; add tasks to `tasks/main.yml`, defaults to `defaults/main.yml`
-- `tasks/main.yml` uses `include_tasks: setup-{{ ansible_facts.os_family }}.yml` for OS-family-specific setup
-- Placeholder setup files: `tasks/setup-Debian.yml` and `tasks/setup-RedHat.yml`
-- `molecule/default/converge.yml` includes a pre-task for updating apt cache on Debian and a post-task placeholder for verification
+- **No invisible knobs**: every variable the role reads must appear in `defaults/main.yml`. Tunables get a working default; genuinely required variables get an empty placeholder (e.g. `traefik_version: ""`) whose comment names the accepted values, and `tasks/main.yml` validates them with an `ansible.builtin.assert` so an unset or invalid value fails fast with an actionable message. `vars/main.yml` is only for internal constants the operator must never override
+- `tasks/main.yml` is the orchestrator. Include `setup-{{ ansible_facts.os_family }}.yml` only when there is genuinely OS-specific work; otherwise include the role's shared task file directly
+- `tasks/setup-Debian.yml` and `tasks/setup-RedHat.yml` are real, not placeholders: each installs the prerequisites the release download and unpack need (`ca-certificates`, `gzip`, `tar`) with the family's package module. If the role ever needs no OS-specific setup, delete both and include the shared task file directly (test-only dependencies then belong in the molecule converge pre-task)
+- **Keep the role in scope**: do not install generic tools it only depends on (e.g. `unzip`, `curl`, `gnupg`). Assert each is present and fail with an actionable message; install it in the molecule converge pre-task for tests (see [Out-of-scope dependencies](#out-of-scope-dependencies))
+- `molecule/default/converge.yml` pins `traefik_version: v3.7.18` with the dashboard enabled; its pre-task updates the apt cache on Debian and its post-tasks assert the unit file, `/etc/traefik/traefik.yml`, an executable `/usr/local/bin/traefik` reporting 3.7.18, an enabled and active service, ports 80 and 8080, and that a default run leaves no ACME storage, dynamic-config directory or `EnvironmentFile` line behind
+
+## Out-of-scope dependencies
+
+A role installs and manages only its own target software. It must not pull in generic tools
+it merely depends on to do its job — for example `unzip`, `curl`, or `gnupg`. Silently
+installing such packages changes the host beyond the role's remit and can clash with choices
+the operator has already made. Follow three rules instead:
+
+- **The role checks, never installs.** Before using a dependency, assert it is available and
+  fail with an actionable message that names the package to install.
+- **Molecule provides it.** Install the tool in the converge pre-task
+  (`molecule/default/converge.yml`), where test-only requirements already live.
+- **README documents it.** List the requirement under *Requirements* so operators provision
+  it themselves.
+
+Example — a role that unpacks a `.zip` archive needs `unzip` (prefix the registered variable
+with the role's `<role_name>_`):
+
+```yaml
+- name: Assert unzip is available on the target
+  ansible.builtin.command: which unzip
+  changed_when: false
+  failed_when: false
+  register: role_unzip_check
+
+- name: Fail when unzip is missing
+  ansible.builtin.fail:
+    msg: >-
+      This role requires the 'unzip' command on the managed host but it was not found in
+      PATH. Install it first (Debian/Ubuntu: apt install unzip; RedHat: dnf install unzip).
+  when: role_unzip_check.rc | default(2) != 0
+```
+
+```yaml
+# molecule/default/converge.yml -> pre_tasks
+- name: Install unzip for tests
+  ansible.builtin.package:
+    name: unzip
+    state: present
+```
 
 ## License
 
