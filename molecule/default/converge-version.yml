@@ -1,0 +1,205 @@
+#SPDX-License-Identifier: MIT-0
+---
+# Converge playbook variant exercising the single-variable install policy
+# (see the README Version management section): the reject cases for
+# traefik_version, then traefik_version=latest through to idempotence -- the
+# second molecule converge must report changed=0 while still resolving the
+# newest release. Run with:
+# make test/version
+- name: Reject invalid traefik_version values
+  hosts: all
+
+  tasks:
+    # The empty default must fail rather than guess: a role that installed
+    # something nobody asked for would be worse than a refused run.
+    - name: Attempt the unset default
+      block:
+        - name: Include the role with no version
+          ansible.builtin.include_role:
+            name: carlosroman.traefik
+
+        - name: Fail because the role accepted the empty default
+          ansible.builtin.assert:
+            that: false
+            fail_msg: traefik_version was accepted unset
+
+      rescue:
+        - name: Assert the rejection named the variable and every policy
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Validate traefik_version'
+              - "'traefik_version' in rejection_msg"
+              - "'required' in rejection_msg"
+              - "'present' in rejection_msg"
+              - "'latest' in rejection_msg"
+              - "'absent' in rejection_msg"
+            fail_msg: >-
+              the role rejected for the wrong reason: {{ rejection_msg }}
+          vars:
+            rejection_msg: "{{ ansible_failed_result.msg | default('') }}"
+
+    - name: Attempt an unsupported policy word
+      block:
+        - name: Include the role with a bogus policy
+          ansible.builtin.include_role:
+            name: carlosroman.traefik
+          vars:
+            traefik_version: purge
+
+        - name: Fail because the role accepted the bogus policy
+          ansible.builtin.assert:
+            that: false
+            fail_msg: traefik_version=purge was accepted
+
+      rescue:
+        - name: Assert the rejection named the value it was given
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Validate traefik_version'
+              - "'purge' in rejection_msg"
+            fail_msg: >-
+              the role rejected for the wrong reason: {{ rejection_msg }}
+          vars:
+            rejection_msg: "{{ ansible_failed_result.msg | default('') }}"
+
+    # Unquoted 3.7 is a YAML float. The role used to crash inside a when
+    # clause with "object of type '_AnsibleTaggedFloat' has no len()"; the
+    # assert must name the value and the accepted forms instead.
+    - name: Attempt an unquoted partial version
+      block:
+        - name: Include the role with a float version
+          ansible.builtin.include_role:
+            name: carlosroman.traefik
+          vars:
+            traefik_version: 3.7
+
+        - name: Fail because the role accepted a float
+          ansible.builtin.assert:
+            that: false
+            fail_msg: traefik_version=3.7 (a YAML float) was accepted
+
+      rescue:
+        - name: Assert the float was rejected by the validator, not by Jinja
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Validate traefik_version'
+              - "'3.7' in rejection_msg"
+              - "'len()' not in rejection_msg"
+            fail_msg: >-
+              the role rejected for the wrong reason: {{ rejection_msg }}
+          vars:
+            rejection_msg: "{{ ansible_failed_result.msg | default('') }}"
+
+    # A partial release passes for a version but names no GitHub tag: quoting
+    # it must still fail here rather than 404 on the checksum download after
+    # the role has already created the service user and its directories.
+    - name: Attempt a quoted partial version
+      block:
+        - name: Include the role with a partial release
+          ansible.builtin.include_role:
+            name: carlosroman.traefik
+          vars:
+            traefik_version: "3.7"
+
+        - name: Fail because the role accepted a partial release
+          ansible.builtin.assert:
+            that: false
+            fail_msg: traefik_version=3.7 was accepted and downloaded
+
+      rescue:
+        - name: Assert the partial release was rejected before any download
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Validate traefik_version'
+              - "'3.7' in rejection_msg"
+            fail_msg: >-
+              the role rejected for the wrong reason: {{ rejection_msg }}
+          vars:
+            rejection_msg: "{{ ansible_failed_result.msg | default('') }}"
+
+    # traefik_state used to hold present / latest / absent. Honouring it would
+    # be harmless, ignoring it would re-install a host the operator removed.
+    - name: Attempt the removed traefik_state variable
+      block:
+        - name: Include the role with the retired variable
+          ansible.builtin.include_role:
+            name: carlosroman.traefik
+          vars:
+            traefik_state: absent
+
+        - name: Fail because the role accepted the retired variable
+          ansible.builtin.assert:
+            that: false
+            fail_msg: traefik_state was still accepted
+
+      rescue:
+        - name: Assert the rejection named both variables
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Check that the removed traefik_state is not set'
+              - "'traefik_state' in rejection_msg"
+              - "'traefik_version' in rejection_msg"
+            fail_msg: >-
+              the role rejected for the wrong reason: {{ rejection_msg }}
+          vars:
+            rejection_msg: "{{ ansible_failed_result.msg | default('') }}"
+
+- name: Converge (traefik_version latest)
+  hosts: all
+
+  pre_tasks:
+    - name: Update apt cache
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 600
+      changed_when: false
+      when: ansible_facts['os_family'] == 'Debian'
+
+    # Test-only provisioning (AGENTS.md, Out-of-scope dependencies): the role
+    # checks for the generic tools it relies on and names them in its failure
+    # message, but never installs them. The reject play above needs none of
+    # them: it fails on validation, before install. coreutils is deliberately
+    # absent: RHEL-family images already provide timeout through
+    # coreutils-single, and asking for coreutils conflicts with it.
+    - name: Install the tools the role expects to find
+      ansible.builtin.package:
+        name:
+          - bash
+          - ca-certificates
+          - gzip
+          - tar
+        state: present
+
+  roles:
+    - role: carlosroman.traefik
+      vars:
+        traefik_version: latest
+
+  post_tasks:
+    - name: Check Traefik service state
+      ansible.builtin.systemd_service:
+        name: traefik
+      register: latest_service
+      changed_when: false
+
+    - name: Read the installed Traefik version
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/traefik
+          - version
+      check_mode: false
+      register: latest_probe_output
+      changed_when: false
+
+    - name: Assert Traefik runs the newest release
+      ansible.builtin.assert:
+        that:
+          - latest_service.status.UnitFileState == "enabled"
+          - latest_service.status.ActiveState == "active"
+          - traefik_release_tag is match('^v[0-9]+\\.[0-9]+\\.[0-9]+$')
+          - traefik_needs_latest_lookup | bool
+          - (traefik_release_tag | regex_replace('^v', ''))
+            in (latest_probe_output.stdout ~ latest_probe_output.stderr)
+        fail_msg: >-
+          traefik_version=latest did not converge (tag={{ traefik_release_tag }},
+          output={{ latest_probe_output.stdout }}{{ latest_probe_output.stderr }})

@@ -33,11 +33,12 @@
       group: "{{ traefik_group }}"
       mode: "0700"
 
-# apt-like version convergence decides against the version the target
-# actually reports, so read it before downloading anything. The version
+# The install decision compares against the version the target actually
+# reports, so read it before downloading anything. The version
 # query is read-only and safe during dry runs; a binary that exists but
 # cannot report its version is treated as absent (the install below
-# replaces it) instead of failing the run.
+# replaces it) instead of failing the run. traefik_version=present is the
+# exception: it stops at "a binary is here" and never re-checks what it says.
 - name: Check for the installed Traefik binary
   ansible.builtin.stat:
     path: "{{ traefik_install_dir }}/traefik"
@@ -59,15 +60,24 @@
           (traefik_installed_version_check.stderr | default('')))
          | regex_search('Version:\s*(v?[0-9][^\s]*)', '\1') | default([''], true) | first }}
 
-# Release resolution runs on the controller, not on the target: targets
-# need no outbound access to api.github.com and no Python HTTP packages
-# for it, and ansible-core's uri talks urllib so the controller needs no
-# requests either. delegate_to without run_once: version pins come from
-# host_vars, so a play may mix pinned and unpinned hosts, while run_once
-# would evaluate the condition against the first host only. An unpinned
-# host resolves the newest release on every converge (GitHub rate limits;
-# see the Version management section of the README); a pinned version
-# never calls the API.
+# The newest release is only worth resolving when the answer decides what gets
+# installed: 'latest' on every converge, and 'present' on a host that has no
+# binary yet. A pinned version, and a 'present' host that already runs
+# something, make no API call at all, which keeps GitHub's unauthenticated rate
+# limit out of routine converges.
+#
+# Resolution runs on the controller, not on the target: targets need no
+# outbound access to api.github.com and no Python HTTP packages for it, and
+# ansible-core's uri talks urllib so the controller needs no requests either.
+# delegate_to without run_once: version pins come from host_vars, so a play may
+# mix hosts that need the lookup with hosts that do not, while run_once would
+# evaluate the condition against the first host only.
+- name: Set the Traefik release-lookup decision fact
+  ansible.builtin.set_fact:
+    traefik_needs_latest_lookup: >-
+      {{ traefik_version == 'latest'
+         or (traefik_version == 'present' and not traefik_binary_stat.stat.exists) }}
+
 - name: Query GitHub for the latest Traefik release
   ansible.builtin.uri:
     url: "https://api.github.com/repos/{{ traefik_github_owner }}/{{ traefik_github_repo }}/releases/latest"
@@ -78,28 +88,28 @@
   check_mode: false
   changed_when: false
   register: traefik_latest_release
-  when: traefik_version | length == 0
+  when: traefik_needs_latest_lookup | bool
 
 - name: Set Traefik release facts
   ansible.builtin.set_fact:
     traefik_release_tag: >-
       {{ ('v' ~ traefik_version) if traefik_version is match('^[0-9]')
-         else (traefik_version if traefik_version | length > 0
+         else (traefik_version if traefik_version is match('^v')
                else traefik_latest_release.json.tag_name) }}
     traefik_releases_url: "https://github.com/{{ traefik_github_owner }}/{{ traefik_github_repo }}/releases/download"
+  when: traefik_needs_latest_lookup | bool or traefik_version != 'present'
 
-# The apt-like install decision (README, Version management): a present
-# host with an empty version keeps whatever binary it already has, because
-# apt 'present' never upgrades. Otherwise the installed version must equal
-# the wanted tag exactly -- a mismatch installs, downgrades included, and a
-# missing binary always installs. Traefik reports 'v3.7.18' up to v3.7 but
-# '3.8.0' from v3.8, so both sides lose the leading v before comparing.
+# The install decision (README, Version management): a 'present' host with an
+# installed binary keeps whatever release it has, because an install-once policy
+# never upgrades. Otherwise the installed version must equal the wanted tag
+# exactly -- a mismatch installs, downgrades included, and a missing binary
+# always installs. Traefik reports 'v3.7.18' up to v3.7 but '3.8.0' from v3.8,
+# so both sides lose the leading v before comparing.
 - name: Set the Traefik install decision fact
   ansible.builtin.set_fact:
     traefik_install_needed: >-
       {{ false
-         if traefik_state == 'present' and traefik_version | length == 0
-              and traefik_binary_stat.stat.exists
+         if traefik_version == 'present' and traefik_binary_stat.stat.exists
          else traefik_installed_version | length == 0
               or traefik_installed_version | regex_replace('^v', '')
               != traefik_release_tag | regex_replace('^v', '') }}

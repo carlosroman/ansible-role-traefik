@@ -19,11 +19,21 @@ test/latest :
 test/acme :
 	@(MOLECULE_PLAYBOOK=converge-acme.yml ${MOLECULE_TEST})
 
-# apt-like version management semantics (molecule/default/converge-state.yml):
-# the traefik_state reject cases, then state=latest through to idempotence.
-.PHONY : test/state
-test/state :
-	@(MOLECULE_PLAYBOOK=converge-state.yml ${MOLECULE_TEST})
+# Install-policy semantics (molecule/default/converge-version.yml): the
+# traefik_version reject cases, then traefik_version=latest through to
+# idempotence.
+.PHONY : test/version
+test/version :
+	@(MOLECULE_PLAYBOOK=converge-version.yml ${MOLECULE_TEST})
+
+# Install-once semantics on one instance
+# (molecule/default/converge-present.yml): pin an older release, then converge
+# with traefik_version=present while a newer release exists upstream and prove
+# neither an upgrade nor a release lookup happens.
+.PHONY : test/present
+test/present :
+	@(uv run molecule destroy || true ; \
+	  MOLECULE_PLAYBOOK=converge-present.yml uv run molecule converge)
 
 # Pin-flip path on one instance: converge the v3.7.17 pin, then re-converge
 # with the v3.7.19 pin and prove the in-place upgrade restarts the service

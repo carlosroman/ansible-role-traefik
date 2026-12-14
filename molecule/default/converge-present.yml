@@ -1,0 +1,114 @@
+#SPDX-License-Identifier: MIT-0
+---
+# Converge playbook variant proving that traefik_version=present installs the
+# newest release only where nothing is installed yet and never upgrades an
+# existing binary (see the README Version management section). Run with:
+# make test/present
+#
+# The default scenario pins a release, so nothing else in CI proves this: an
+# older release is pinned first, then the same instance is re-converged with
+# 'present' while a newer release exists upstream. Not idempotent on purpose --
+# the second run of play one would downgrade what play two left alone -- so
+# this runs through 'molecule converge', like make test/upgrade.
+- name: Converge (older pin as the starting point)
+  hosts: all
+
+  pre_tasks:
+    - name: Update apt cache
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 600
+      changed_when: false
+      when: ansible_facts['os_family'] == 'Debian'
+
+    # Test-only provisioning (AGENTS.md, Out-of-scope dependencies): the role
+    # checks for the generic tools it relies on and names them in its failure
+    # message, but never installs them. coreutils is deliberately absent:
+    # RHEL-family images already provide timeout through coreutils-single, and
+    # asking for coreutils conflicts with it.
+    - name: Install the tools the role expects to find
+      ansible.builtin.package:
+        name:
+          - bash
+          - ca-certificates
+          - gzip
+          - tar
+        state: present
+
+  roles:
+    - role: carlosroman.traefik
+      vars:
+        traefik_version: v3.7.17
+
+  post_tasks:
+    # Read from the controller so the assert below cannot be satisfied by a
+    # stale assumption about which release is newest today.
+    - name: Ask GitHub which Traefik release is newest
+      ansible.builtin.uri:
+        url: https://api.github.com/repos/traefik/traefik/releases/latest
+        headers:
+          Accept: application/vnd.github+json
+      delegate_to: localhost
+      become: false
+      check_mode: false
+      changed_when: false
+      register: present_newest
+
+    - name: Read the installed Traefik version
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/traefik
+          - version
+      check_mode: false
+      changed_when: false
+      register: present_pinned_version
+
+    # Without this the second play would pass vacuously the day v3.7.17 itself
+    # became the newest release.
+    - name: Assert a newer release than the pin exists upstream
+      ansible.builtin.assert:
+        that:
+          - present_newest.json.tag_name != 'v3.7.17'
+          - "'3.7.17' in (present_pinned_version.stdout ~ present_pinned_version.stderr)"
+        fail_msg: >-
+          this playbook needs a pin older than the newest release
+          (newest={{ present_newest.json.tag_name }},
+          installed={{ present_pinned_version.stdout }}{{ present_pinned_version.stderr }})
+
+- name: Converge (present must not upgrade the older pin)
+  hosts: all
+
+  roles:
+    - role: carlosroman.traefik
+      vars:
+        traefik_version: present
+
+  post_tasks:
+    - name: Read the installed Traefik version
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/traefik
+          - version
+      check_mode: false
+      changed_when: false
+      register: present_kept_version
+
+    - name: Check Traefik service state
+      ansible.builtin.systemd_service:
+        name: traefik
+      register: present_service
+      changed_when: false
+
+    - name: Assert present left the installed release alone
+      ansible.builtin.assert:
+        that:
+          - not (traefik_install_needed | bool)
+          - not (traefik_needs_latest_lookup | bool)
+          - "'3.7.17' in (present_kept_version.stdout ~ present_kept_version.stderr)"
+          - present_service.status.UnitFileState == "enabled"
+          - present_service.status.ActiveState == "active"
+        fail_msg: >-
+          traefik_version=present moved the binary off v3.7.17 or asked GitHub
+          for the newest release anyway (install_needed={{ traefik_install_needed }},
+          lookup={{ traefik_needs_latest_lookup }},
+          output={{ present_kept_version.stdout }}{{ present_kept_version.stderr }})

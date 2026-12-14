@@ -27,6 +27,8 @@
 
   roles:
     - role: carlosroman.traefik
+      vars:
+        traefik_version: latest
 
   post_tasks:
     - name: Check Traefik service state
@@ -45,9 +47,10 @@
       changed_when: false
 
     # A checksum fact only exists on the converge that downloaded the
-    # release; a converged instance must not re-download (present + empty
-    # never touches an installed binary), so the running version matching
-    # the freshly resolved tag is the assertion every converge can make.
+    # release; a converged instance must not re-download (traefik_version=latest
+    # compares the installed release with the freshly resolved tag and downloads
+    # only on a mismatch), so the running version matching that tag is the
+    # assertion every converge can make.
     - name: Assert Traefik is installed from the latest release
       ansible.builtin.assert:
         that:

@@ -78,6 +78,9 @@
           - traefik_service.status.ActiveState == "active"
         fail_msg: Traefik service is not enabled or not active
 
+    # The probe runs the binary, which does not exist on a host a dry run has
+    # not installed to yet; a skipped command registers rc 0 and an empty
+    # stdout, so the assert below would read "no version" and fail the dry run.
     - name: Assert Traefik version matches the pinned version
       ansible.builtin.command:
         argv:
@@ -85,12 +88,14 @@
           - version
       register: traefik_version_output
       changed_when: false
+      when: not ansible_check_mode
 
     - name: Check Traefik version output
       ansible.builtin.assert:
         that:
           - "'3.7.18' in (traefik_version_output.stdout ~ traefik_version_output.stderr)"
         fail_msg: Traefik binary is not the expected version
+      when: not ansible_check_mode
 
     - name: Wait for the web entrypoint
       ansible.builtin.wait_for:

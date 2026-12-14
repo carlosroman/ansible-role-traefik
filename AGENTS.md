@@ -20,7 +20,8 @@ All driven by `make`:
 | `make test/latest` | Installs the newest published release instead of a pin (`converge-latest.yml`) |
 | `make test/acme` | Tests the ACME resolver opt-in (`converge-acme.yml`) |
 | `make test/acme/ubuntu-2604` | That opt-in scenario against Ubuntu 26.04 |
-| `make test/state` | Tests `traefik_state` semantics: the reject cases and `latest` to idempotence (`converge-state.yml`) |
+| `make test/version` | Tests the `traefik_version` install policy: the reject cases (unset, bogus word, YAML float, partial release, leftover `traefik_state`) and `latest` to idempotence (`converge-version.yml`) |
+| `make test/present` | Install-once semantics on one instance: pin v3.7.17, then converge with `traefik_version: present` while a newer release exists and prove no upgrade and no release lookup (`converge-present.yml`) |
 | `make test/upgrade` | Pin-flip path on one instance: v3.7.17 converge, then v3.7.19, then back to v3.7.17 to cover downgrades too (`converge-upgrade-old.yml` + `converge-upgrade-new.yml`) |
 | `make test/absent` | apt-remove semantics on one instance: install, absent, absent (changed=0), reinstall (`converge-absent.yml`) |
 | `make test/ubuntu-2404` | Test against a specific distro |
@@ -53,13 +54,14 @@ Override distro without a make target: `MOLECULE_DISTRO=debian12 uv run molecule
 
 ## CI workflow (`.github/workflows/ci.yml`)
 
-Six jobs run on push/PR:
+Seven jobs run on push/PR:
 1. **Lint** — `make lint`
 2. **Test** — `make test` across matrix: `ubuntu2604`, `ubuntu2404`, `ubuntu2204`, `debian13`, `debian12`, `fedora44`, `rockylinux10`, `rockylinux9`, `amazonlinux2023`
 3. **Test (latest release)** — `make test/latest` on `ubuntu2404`
-4. **Test (traefik_state semantics)** — `make test/state` on `ubuntu2404`
-5. **Test (pin flip both directions)** — `make test/upgrade` on `ubuntu2404`
-6. **Test (apt-remove semantics)** — `make test/absent` on `ubuntu2404`
+4. **Test (traefik_version install policy)** — `make test/version` on `ubuntu2404`
+5. **Test (present never upgrades)** — `make test/present` on `ubuntu2404`
+6. **Test (pin flip both directions)** — `make test/upgrade` on `ubuntu2404`
+7. **Test (apt-remove semantics)** — `make test/absent` on `ubuntu2404`
 
 ## Dependencies
 
@@ -74,11 +76,12 @@ Config in `.yamllint`: extends default, line-length max 120 (warning level). Ign
 - All YAML files start with `#SPDX-License-Identifier: MIT-0` header
 - Standard Ansible role structure; add tasks to `tasks/main.yml`, defaults to `defaults/main.yml`
 - **No invisible knobs**: every variable the role reads must appear in `defaults/main.yml`. Tunables get a working default; genuinely required variables get an empty placeholder (e.g. `traefik_version: ""`) whose comment names the accepted values, and `tasks/main.yml` validates them with an `ansible.builtin.assert` so an unset or invalid value fails fast with an actionable message. `vars/main.yml` is only for internal constants the operator must never override
+- **One install-policy variable**: `traefik_version` is required and takes `present` (install the newest release once, never upgrade an installed binary), `latest` (resolve the newest release every converge), `absent` (apt-remove semantics), or a full release tag (`v3.7.19`, `3.7.19`, `v3.8.0-rc.1`). `tasks/main.yml` asserts `is string` before the release regex, so an unquoted `3.7` — a YAML float with no length — fails with the accepted values instead of a Jinja `len()` error, and a leftover `traefik_state` fails naming both variables rather than being silently ignored. Do not split the policy across a second variable again. `tasks/install.yml` resolves the GitHub release only when the answer decides the install (`traefik_needs_latest_lookup`): `latest`, or `present` on a host with no binary yet; a pinned or already converged host makes no API call at all
 - `tasks/main.yml` is the orchestrator. Include `setup-{{ ansible_facts.os_family }}.yml` only when there is genuinely OS-specific work; otherwise include the role's shared task file directly
 - This role has **no OS-specific setup**: `tasks/setup-Debian.yml` and `tasks/setup-RedHat.yml` were deleted together with the generic-tool installs they performed, so `tasks/main.yml` includes `install.yml` and `configure.yml` directly. Re-add a per-family file only if genuinely OS-specific work appears
 - **Keep the role in scope**: do not install generic tools it only depends on (e.g. `unzip`, `curl`, `gnupg`). Assert each is present and fail with an actionable message; install it in the molecule converge pre-task for tests (see [Out-of-scope dependencies](#out-of-scope-dependencies))
-- `tasks/check-deps.yml` is that assertion gate. `tasks/install.yml` includes it, gated on `traefik_install_needed`, and it asserts `tar`, `gzip`, `bash` and `timeout` are in PATH plus one TLS trust store file exists (`/etc/ssl/certs/ca-certificates.crt` or `/etc/pki/tls/certs/ca-bundle.crt`). Probing commands and files, not package names, is what keeps the gate OS-agnostic; the gate also keeps a converged host and `traefik_state=absent` from running probes they do not need
-- `molecule/default/converge.yml` pins `traefik_version: v3.7.18` with the dashboard enabled; its pre-tasks update the apt cache on Debian and install the tools the role now only checks (`bash`, `ca-certificates`, `gzip`, `tar`), and its post-tasks assert the unit file, `/etc/traefik/traefik.yml`, an executable `/usr/local/bin/traefik` reporting 3.7.18, an enabled and active service, ports 80 and 8080, and that a default run leaves no ACME storage, dynamic-config directory or `EnvironmentFile` line behind
+- `tasks/check-deps.yml` is that assertion gate. `tasks/install.yml` includes it, gated on `traefik_install_needed`, and it asserts `tar`, `gzip`, `bash` and `timeout` are in PATH plus one TLS trust store file exists (`/etc/ssl/certs/ca-certificates.crt` or `/etc/pki/tls/certs/ca-bundle.crt`). Probing commands and files, not package names, is what keeps the gate OS-agnostic; the gate also keeps a converged host and `traefik_version=absent` from running probes they do not need
+- `molecule/default/converge.yml` pins `traefik_version: v3.7.18` with the dashboard enabled; its pre-tasks update the apt cache on Debian and install the tools the role now only checks (`bash`, `ca-certificates`, `gzip`, `tar`), and its post-tasks assert the unit file, `/etc/traefik/traefik.yml`, an executable `/usr/local/bin/traefik` reporting 3.7.18, an enabled and active service, ports 80 and 8080, and that a default run leaves no ACME storage, dynamic-config directory or `EnvironmentFile` line behind. The two post-tasks that run the installed binary carry `when: not ansible_check_mode`: a `command` skipped under `--check` still registers `rc: 0` and an empty `stdout`, which would read as "wrong version" and fail `molecule check`
 
 ## Out-of-scope dependencies
 
@@ -101,7 +104,7 @@ README *Requirements* table names the package for each family. Never name `coreu
 one of those pre-tasks: RHEL-family images ship `coreutils-single`, which conflicts with it
 and already provides `timeout` (proven on `rockylinux9`, 2026-12-14 — a depsolve error that
 is precisely the clash this rule avoids). `converge-absent.yml` needs none of them:
-`traefik_state=absent` deletes files and never touches the network. The
+`traefik_version=absent` deletes files and never touches the network. The
 `install_python_debian` exception recorded in sibling roles does not apply to this role —
 it adds no APT or YUM repository.
 

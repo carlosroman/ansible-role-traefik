@@ -4,7 +4,7 @@
 # pin. The companion converge-upgrade-new.yml re-converges the same
 # instance with v3.7.19 and proves the in-place upgrade: startup probe
 # against the new binary and exactly one restart. Standalone this playbook
-# is idempotent (present + matching pin changes nothing).
+# is idempotent (the pin already matches the installed binary).
 - name: Converge (older pin before the upgrade)
   hosts: all
 

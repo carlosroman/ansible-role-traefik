@@ -1,45 +1,44 @@
 #SPDX-License-Identifier: MIT-0
 ---
-# apt-like guard rails run first: an unsupported traefik_state, or the
-# mutually exclusive traefik_state=latest plus traefik_version combination,
-# must fail the run before the role touches packages, users, files or
-# services, on any host and in check mode alike.
-- name: Check that traefik_state is a supported value
+# traefik_version is the single install-policy switch (see defaults/main.yml).
+# These guard rails run first: a leftover from the old interface, or an unset
+# or malformed value, must fail the run before the role touches users, files
+# or services, on any host and in check mode alike.
+#
+# traefik_version used to be the exact pin beside a separate traefik_state
+# switch. Ignoring a leftover traefik_state would quietly re-install a host the
+# operator had just asked to remove, so refuse it by name instead.
+- name: Check that the removed traefik_state is not set
   ansible.builtin.assert:
     that:
-      - traefik_state in ['present', 'latest', 'absent']
+      - traefik_state is not defined
     fail_msg: >-
-      traefik_state must be one of present, latest or absent,
-      got '{{ traefik_state }}'.
+      traefik_state was removed: traefik_version now takes 'present',
+      'latest', 'absent' or an explicit release such as 'v3.7.19'.
+      Move '{{ traefik_state }}' to traefik_version.
+  when: traefik_state is defined
 
-- name: Check traefik_version against traefik_state latest
+# The release-download URLs are built from the tag verbatim and GitHub release
+# tags are lowercase-v or bare digits, so a pinned value has to be a full
+# release (optionally with a pre-release suffix, as Traefik publishes:
+# v3.8.0-rc.1). A partial '3.7' would 404 on every converge, and the words
+# present, latest and absent are the policies themselves. `is string` runs
+# before the match: an unquoted 3.7 is a YAML float, which has no length, and
+# would otherwise fail inside the expression instead of with this message.
+- name: Validate traefik_version
   ansible.builtin.assert:
     that:
-      - traefik_version | length == 0
+      - traefik_version is defined
+      - traefik_version is string
+      - traefik_version is match('^(present|latest|absent|v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)*)$')
     fail_msg: >-
-      traefik_version ('{{ traefik_version }}') cannot be used with
-      traefik_state=latest: set traefik_state to present to install exactly
-      '{{ traefik_version }}', or leave traefik_version empty to track the
-      newest release.
-  when: traefik_state == 'latest'
+      traefik_version is required and must be 'present' (install the newest
+      release once and never upgrade), 'latest' (upgrade whenever Traefik
+      publishes a new release), 'absent' (remove Traefik) or an explicit release
+      such as 'v3.7.19'. Quote a release: unquoted 3.7 is a YAML float and 3.7
+      names no Traefik release. Got: '{{ traefik_version | default('<unset>', true) }}'
 
-# The release-download URLs are built from the tag verbatim, and GitHub
-# release tags are lowercase-v or bare digits only; a capital V or a word
-# like 'latest' would 404 on every converge, so name the expected shape
-# here instead. state=absent ignores traefik_version entirely and must
-# stay lenient.
-- name: Check that traefik_version is a release version
-  ansible.builtin.assert:
-    that:
-      - traefik_version is match('^v?[0-9]')
-    fail_msg: >-
-      traefik_version ('{{ traefik_version }}') must start with a digit or
-      a lowercase 'v' followed by a digit, e.g. v3.7.19 or 3.7.19.
-  when:
-    - traefik_version | length > 0
-    - traefik_state != 'absent'
-
-# state=absent is apt remove, not purge: the service unit and the binary go
+# absent is apt remove, not purge: the service unit and the binary go
 # away, the service user and group, traefik_config_dir and traefik_data_dir
 # (including the acme.json private keys) deliberately survive. The
 # configuration tasks are mutually exclusive with removal: rewriting a
@@ -47,7 +46,7 @@
 # be wrong.
 - name: Remove Traefik
   ansible.builtin.import_tasks: absent.yml
-  when: traefik_state == 'absent'
+  when: traefik_version == 'absent'
 
 # No setup-{{ ansible_facts.os_family }}.yml here: with the generic tools the
 # role once installed (ca-certificates, gzip, tar) gone, nothing about the
@@ -55,7 +54,7 @@
 # directly. Re-add a per-family setup file only for genuinely OS-specific
 # work; the dependencies the role relies on are checked in check-deps.yml.
 - name: Install and configure Traefik
-  when: traefik_state != 'absent'
+  when: traefik_version != 'absent'
   block:
     - name: Include Traefik installation tasks
       ansible.builtin.import_tasks: install.yml

@@ -27,7 +27,7 @@ normal host needs nothing extra: on minimal RHEL-family images `timeout` already
 comes from `coreutils-single`, and asking dnf for `coreutils` there fails because
 the two conflict. That clash is exactly why the role does not install any of these
 packages. The checks run only when the role is about to download a release: an
-already converged host, and `traefik_state=absent`, require none of them.
+already converged host, and `traefik_version=absent`, require none of them.
 
 Earlier versions of this role installed `ca-certificates`, `gzip` and `tar`
 themselves via `tasks/setup-Debian.yml` and `tasks/setup-RedHat.yml`. Both files
@@ -38,9 +38,10 @@ The target must be able to reach `github.com` to download the release
 archive and checksums. The latest-release lookup queries `api.github.com`
 from the Ansible controller, not from the target, so targets need no
 outbound access to `api.github.com`. Unauthenticated API requests are
-rate-limited: while `traefik_version` is empty the newest release is
-resolved on every converge, so pin `traefik_version` to keep API failures
-and network use out of converged runs.
+rate-limited: while `traefik_version` is `latest` the newest release is
+resolved on every converge, and while it is `present` once on the converge
+that installs the binary; pin `traefik_version` to keep API failures and
+network use out of converged runs.
 
 ## Role Variables
 
@@ -48,8 +49,7 @@ Available variables are listed below, along with their default values (see `defa
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `traefik_state` | `present` | Desired installation state, mirroring `ansible.builtin.apt`: `present`, `latest` or `absent`; see Version management below. |
-| `traefik_version` | `""` | Exact version to install (e.g. `v3.7.19`). Empty means the role resolves the latest release via the GitHub API; what it then does with the answer depends on `traefik_state`. |
+| `traefik_version` | `""` | **Required.** Install policy: `present` (install the newest release once, then never upgrade), `latest` (upgrade whenever Traefik publishes a new release), `absent` (remove Traefik), or an explicit release such as `v3.7.19`. See Version management below. |
 | `traefik_github_owner` | `traefik` | GitHub owner of the release binaries. |
 | `traefik_github_repo` | `traefik` | GitHub repository of the release binaries. |
 | `traefik_install_dir` | `/usr/local/bin` | Directory the `traefik` binary is installed into. |
@@ -85,8 +85,10 @@ None.
     - hosts: servers
       roles:
         - role: carlosroman.traefik
+          vars:
+            traefik_version: present
 
-Enable the HTTPS entrypoint and the dashboard:
+Enable the HTTPS entrypoint and the dashboard on a pinned release:
 
     - hosts: servers
       roles:
@@ -99,29 +101,48 @@ Enable the HTTPS entrypoint and the dashboard:
 Version management
 ------------------
 
-`traefik_state` gives the role the version interface of
-`ansible.builtin.apt` for the binary; `traefik_version` stays the exact-pin
-mechanism.
+`traefik_version` is one required variable that states the install policy for
+the binary:
 
-| `traefik_state` | `traefik_version` | Behaviour |
-|-----------------|-------------------|-----------|
-| `present` | set | Ensure exactly that version. If the installed binary reports another version, or is missing, the pinned one is installed — including downgrades, like apt. When it already matches, nothing is downloaded. |
-| `present` | empty | A missing binary gets the latest release; a host with an installed binary is never touched version-wise (apt's `present` does not upgrade). |
-| `latest` | empty | Resolve the newest release on every converge, install it whenever it differs from the installed version, and restart Traefik when the binary is replaced. |
-| `latest` | set | Fails: the two are mutually exclusive, the same error `ansible.builtin.apt` raises. |
-| `absent` | ignored | Stop and disable the service, remove the systemd unit and the binary. |
+| `traefik_version` | Behaviour |
+|-------------------|-----------|
+| `present` | A host without a binary gets the newest release, resolved via the GitHub API from the controller. A host that already has one is never touched version-wise, and no release lookup is made. |
+| `latest` | Resolve the newest release on every converge, install it whenever it differs from the installed version, and restart Traefik when the binary is replaced. |
+| `v3.7.19` (or `3.7.19`) | Ensure exactly that release. If the installed binary reports another version, or is missing, the pinned one is installed — including downgrades. When it already matches, nothing is downloaded and the API is never called. |
+| `absent` | Stop and disable the service, remove the systemd unit and the binary. |
 
-The latest-release resolution queries the GitHub API from the controller on
-every converge, so an unpinned run is subject to the unauthenticated rate
-limit; a pinned `traefik_state: present` version never calls the API, and a
-host already running the wanted version downloads nothing at all. Replacing
-the binary notifies the restart handler, and the startup probe validates the
-current configuration against the new binary before the restart activates
-it; a first install is started exactly once by the enable-and-start task.
-Should the probe reject the new binary, note that the replacement on disk
+Anything else — the unset default, `3.7`, a capital `V3.7.19` — fails the run
+from `tasks/main.yml`, naming the accepted values, before the role creates a
+user, a directory or a download. Quote a pin that YAML would otherwise read as
+a number: unquoted `3.7` is a float, not a release.
+
+The `latest` lookup queries the GitHub API from the controller on every
+converge, so it is subject to the unauthenticated rate limit; `present` asks
+only on the converge that installs the binary, a pinned version never calls the
+API, and a host already running the wanted version downloads nothing at all.
+Replacing the binary notifies the restart handler, and the startup probe
+validates the current configuration against the new binary before the restart
+activates it; a first install is started exactly once by the enable-and-start
+task. Should the probe reject the new binary, note that the replacement on disk
 has already happened: the running service keeps the previous process, but a
 host reboot would activate the rejected pairing. Recover by fixing the
 configuration or moving `traefik_version` back, not by retrying the converge.
+
+### Upgrading from `traefik_state`
+
+`traefik_state` no longer exists: `traefik_version` takes its values, and the
+pin stays where it was.
+
+| Before | Now |
+|--------|-----|
+| `traefik_state: present` with `traefik_version: v3.7.19` | `traefik_version: v3.7.19` |
+| `traefik_state: present` with no `traefik_version` | `traefik_version: present` |
+| `traefik_state: latest` | `traefik_version: latest` |
+| `traefik_state: absent` | `traefik_version: absent` |
+
+A leftover `traefik_state` is not silently ignored — the role fails and names
+both variables, because ignoring `traefik_state: absent` would re-install a host
+that had just been removed.
 
 `absent` is apt `remove`, not `purge`: the service user and group,
 `traefik_config_dir` and `traefik_data_dir` — `acme.json` with its private
@@ -153,6 +174,7 @@ free.
       roles:
         - role: carlosroman.traefik
           vars:
+            traefik_version: latest
             traefik_enable_https: true
             traefik_acme_email: certs@example.com
             # Prove issuance against staging before switching back to the
@@ -186,6 +208,7 @@ on the next converge.
       roles:
         - role: carlosroman.traefik
           vars:
+            traefik_version: present
             traefik_enable_https: true
             traefik_acme_email: certs@example.com
             traefik_acme_dns_provider: route53

@@ -1,6 +1,6 @@
 #SPDX-License-Identifier: MIT-0
 ---
-# Converge playbook variant exercising traefik_state=absent, the apt remove
+# Converge playbook variant exercising traefik_version=absent, the apt remove
 # analogue (see the README Version management section). Designed for
 # make test/absent: the default converge installs Traefik, this playbook
 # then removes it, removes it a second time (the repeat must report
@@ -8,13 +8,13 @@
 # hold standalone against a never-installed instance and in check mode, so
 # `MOLECULE_PLAYBOOK=converge-absent.yml molecule test` covers the fresh
 # case too.
-- name: Converge (state absent)
+- name: Converge (version absent)
   hosts: all
 
   roles:
     - role: carlosroman.traefik
       vars:
-        traefik_state: absent
+        traefik_version: absent
 
   post_tasks:
     - name: Check the Traefik binary

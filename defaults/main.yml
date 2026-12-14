@@ -1,26 +1,19 @@
 #SPDX-License-Identifier: MIT-0
 ---
-# Desired state of the Traefik installation, mirroring ansible.builtin.apt:
-#   present -- keep exactly the traefik_version pin installed, downgrading
-#     when the installed binary reports another version; with an empty
-#     traefik_version the first install resolves and installs the latest
-#     release and an installed binary is then never touched again (apt
-#     present does not upgrade).
-#   latest -- converge to the newest release, resolved via the GitHub API
-#     from the controller on every converge; a replaced binary restarts the
-#     service. Cannot be combined with traefik_version.
-#   absent -- stop and disable the service and remove the systemd unit and
-#     the binary (like apt remove, not purge): the service user and group,
-#     traefik_config_dir and traefik_data_dir, acme.json private keys
-#     included, survive for a future re-install.
-traefik_state: present
-
-# Traefik version to install (e.g. "v3.7.19" or "3.7.19"), the exact-pin
-# mechanism: traefik_state=present converges to it, downgrades included.
-# Empty with traefik_state=present means the latest release is resolved at
-# the first install and never re-resolved while a binary exists. Empty with
-# traefik_state=latest tracks the newest release every converge. Setting it
-# together with traefik_state=latest is an error.
+# Traefik release policy. Required: the empty default makes the role fail
+# until you set it to one of:
+#   present       -> install the newest release once, then never upgrade
+#                    (an installed binary is left alone and no release lookup
+#                    is made)
+#   latest        -> upgrade whenever Traefik publishes a new release, resolved
+#                    via the GitHub API from the controller on every converge
+#   v3.7.19       -> pin an explicit release (3.7.19 works too), downgrades
+#                    included; nothing is downloaded once it is installed
+#   absent        -> stop and disable the service and remove the systemd unit
+#                    and the binary (like apt remove, not purge): the service
+#                    user and group, traefik_config_dir and traefik_data_dir,
+#                    acme.json private keys included, survive for a future
+#                    re-install
 traefik_version: ""
 
 # GitHub location of the published Traefik release binaries.

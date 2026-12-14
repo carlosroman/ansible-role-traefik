@@ -10,7 +10,7 @@
 # the molecule converge pre-tasks provide them.
 #
 # install.yml includes this file only when a download is actually needed, so
-# an already converged host and traefik_state=absent never run these probes.
+# an already converged host and traefik_version=absent never run these probes.
 # A download is always followed by the startup probe (see its when clause in
 # configure.yml), which is why the probe's tools are checked here too.
 - name: Look for the commands the release download needs
